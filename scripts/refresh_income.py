@@ -6,12 +6,14 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import io
+import os
 import json
 from pathlib import Path
 import re
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = 'https://www2.census.gov/programs-surveys/acs/summary_file/'
@@ -74,7 +76,36 @@ def main():
     assert years, 'No compatible Census release directories were discovered'
     for year in years:
         url = f'{CATALOG}{year}/table-based-SF/data/5YRData/acsdt5y{year}-b19013.dat'
-        raw = fetch(url, allow_missing=True)
+        try:
+            raw = fetch(url, allow_missing=True)
+        except HTTPError as error:
+            if error.code not in (401, 403):
+                raise
+            key = os.environ.get('CENSUS_API_KEY')
+            if not key:
+                raise RuntimeError('Census summary file access denied; configure CENSUS_API_KEY for official API fallback') from None
+            api = f'https://api.census.gov/data/{year}/acs/acs5'
+            query = urlencode({'get': 'B19013_001E,B19013_001M', 'for': 'county:*', 'in': 'state:36', 'key': key})
+            try:
+                api_raw = fetch(api + '?' + query, allow_missing=True)
+            except Exception:
+                raise RuntimeError('Official Census API fallback failed; stored snapshot preserved') from None
+            if api_raw is None:
+                continue
+            records = json.loads(api_raw)
+            fields = records[0]
+            assert {'B19013_001E','B19013_001M','state','county'}.issubset(fields)
+            converted = io.StringIO()
+            writer = csv.writer(converted, delimiter='|')
+            writer.writerow(['GEO_ID','B19013_E001','B19013_M001'])
+            for record in records[1:]:
+                item = dict(zip(fields, record))
+                writer.writerow(['0500000US'+item['state']+item['county'],item['B19013_001E'],item['B19013_001M']])
+            raw = converted.getvalue().encode()
+            url = api + '?' + urlencode({'get': 'B19013_001E,B19013_001M', 'for': 'county:*', 'in': 'state:36'})
+            source_hash = hashlib.sha256(api_raw).hexdigest()
+        else:
+            source_hash = hashlib.sha256(raw).hexdigest() if raw is not None else None
         if raw is None:
             continue  # A year directory may exist before its five-year release.
         rows = extract(raw, year)  # A malformed new release must fail, not silently downgrade.
@@ -87,7 +118,7 @@ def main():
         'geography': 'NYC counties / boroughs', 'geographic_summary_level': '050',
         'source': 'U.S. Census Bureau, ACS five-year detailed tables',
         'source_url': url, 'table_url': f'https://data.census.gov/table/ACSDT5Y{year}.B19013',
-        'source_sha256': hashlib.sha256(raw).hexdigest(), 'catalog_url': CATALOG,
+        'source_sha256': source_hash, 'catalog_url': CATALOG,
         'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
         'rows': rows,
     }
