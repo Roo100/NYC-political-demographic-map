@@ -4,6 +4,7 @@ on:
     - cron: '37 10 * * *'
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - scripts/refresh_income.py
       - .github/workflows/refresh-income.yml
@@ -23,8 +24,11 @@ jobs:
         with:
           python-version: '3.12'
       - name: Discover latest ACS5 release and validate five county records
+        env:
+          CENSUS_API_KEY: ${{ secrets.CENSUS_API_KEY }}
         run: python scripts/refresh_income.py
       - name: Save validated snapshot and rebuild GitHub Pages
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
